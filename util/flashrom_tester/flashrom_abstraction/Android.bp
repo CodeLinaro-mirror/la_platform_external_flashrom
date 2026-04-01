@@ -9,6 +9,7 @@ rust_defaults {
     rustlibs: [
         "liblibflashrom",
         "liblog_rust",
+        "libregex",
     ],
 }
 

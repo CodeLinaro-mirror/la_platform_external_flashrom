@@ -8,14 +8,14 @@ third_party {
   license_type: RESTRICTED
   last_upgrade_date {
     year: 2026
-    month: 1
-    day: 16
+    month: 4
+    day: 1
   }
   homepage: "https://flashrom.org/"
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/third_party/flashrom/"
-    version: "1c70ca25cdb62f9448e7e650be1faf32ab8f7f0c"
+    version: "a413349d06e06fca8263f3e1941032a21dafa22f"
     primary_source: true
   }
 }
