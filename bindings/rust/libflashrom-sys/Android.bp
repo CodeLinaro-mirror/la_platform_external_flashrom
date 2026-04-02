@@ -63,4 +63,5 @@ rust_test {
         unit_test: true,
     },
     edition: "2021",
+    vendor: true,
 }
