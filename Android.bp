@@ -278,8 +278,8 @@ cc_library {
 
 }
 
-cc_binary {
-    name: "flashrom",
+cc_defaults {
+    name: "flashrom_bin_defaults",
     visibility: [
         "//vendor:__subpackages__",
     ],
@@ -293,6 +293,33 @@ cc_binary {
     ],
 
     shared_libs: ["libflashrom"],
+}
+
+// TODO(b/502154057): Remove after migration to fwtool is complete.
+cc_binary {
+    name: "flashrom-origin",
+    defaults: ["flashrom_bin_defaults"],
+}
+
+// soong_config_module_type is used because per-target "enabled" and "stem" are
+// non-configurable properties that do not yet support the select() statement.
+soong_config_module_type {
+    name: "flashrom_cc_binary",
+    module_type: "cc_binary",
+    config_namespace: "desktop_flashrom_wrapper",
+    bool_variables: ["enabled"],
+    properties: ["enabled"],
+}
+
+flashrom_cc_binary {
+    name: "flashrom",
+    defaults: ["flashrom_bin_defaults"],
+    // This provides the "flashrom" name when the wrapper is DISABLED.
+    soong_config_variables: {
+        enabled: {
+            enabled: false,
+        },
+    },
 }
 
 filegroup {
