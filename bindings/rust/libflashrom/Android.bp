@@ -30,7 +30,7 @@ rust_defaults {
         "liblibflashrom_sys",
         "libonce_cell",
         "libregex",
-        "libnix_0_29_0",
+        "libnix",
     ],
 }
 
