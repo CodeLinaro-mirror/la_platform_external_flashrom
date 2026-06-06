@@ -217,10 +217,8 @@ struct board_info {
 	const char *vendor;
 	const char *name;
 	const enum test_state working;
-#ifdef CONFIG_PRINT_WIKI
 	const char *url;
 	const char *note;
-#endif
 };
 
 extern const struct board_info boards_known[];
@@ -300,6 +298,7 @@ struct decode_sizes {
 // FIXME: These need to be local, not global
 extern struct decode_sizes max_rom_decode;
 extern bool programmer_may_write;
+extern bool ignore_lock;
 extern uintptr_t flashbase; /* used in programmer_enable.c */
 char *extract_programmer_param_str(const struct programmer_cfg *cfg, const char *param_name);
 

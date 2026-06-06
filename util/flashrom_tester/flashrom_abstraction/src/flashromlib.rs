@@ -48,8 +48,8 @@ pub struct FlashromLib {
 }
 
 impl FlashromLib {
-    pub fn new(fc: FlashChip, log_level: libflashrom::flashrom_log_level) -> FlashromLib {
-        libflashrom::set_log_level(Some(log_level));
+    pub fn new(fc: FlashChip, log_level: Option<libflashrom::flashrom_log_level>) -> FlashromLib {
+        libflashrom::set_log_level(log_level);
         let (programmer, options) = FlashChip::to_split(fc);
         let flashrom = Chip::new(Programmer::new(programmer, options).unwrap(), None).unwrap();
         FlashromLib {
@@ -87,18 +87,19 @@ impl crate::Flashrom for FlashromLib {
         Ok(format!("{:?}", ranges))
     }
 
-    fn wp_status(&self, en: bool) -> Result<bool, FlashromError> {
-        let ret = self
+    fn wp_status(&self) -> Result<(bool, (i64, i64)), FlashromError> {
+        let wp_cfg = self
             .flashrom
             .borrow_mut()
             .get_wp()
-            .map_err(|e| format!("{:?}", e))?
-            .get_mode();
-        if en {
-            Ok(ret != libflashrom::flashrom_wp_mode::FLASHROM_WP_MODE_DISABLED)
-        } else {
-            Ok(ret == libflashrom::flashrom_wp_mode::FLASHROM_WP_MODE_DISABLED)
-        }
+            .map_err(|e| format!("{:?}", e))?;
+        let sw = match wp_cfg.get_mode() {
+            libflashrom::flashrom_wp_mode::FLASHROM_WP_MODE_HARDWARE => true,
+            libflashrom::flashrom_wp_mode::FLASHROM_WP_MODE_DISABLED => false,
+            other => panic!("Invalid flashrom WP mode: {:?}", other),
+        };
+        let range = wp_cfg.get_range();
+        Ok((sw, (range.start as i64, range.len() as i64)))
     }
 
     fn wp_toggle(&self, en: bool) -> Result<bool, FlashromError> {
@@ -182,24 +183,29 @@ impl crate::Flashrom for FlashromLib {
         self.fc.can_control_hw_wp()
     }
 
-    fn set_flags(&self, flags: &FlashromFlags) -> () {
+    fn set_flags(&self, flags: &FlashromFlags) {
         self.flashrom
             .borrow_mut()
             .flag_set(FlashromFlag::FlashromFlagForce, flags.force);
-        self.flashrom
-            .borrow_mut()
-            .flag_set(FlashromFlag::FlashromFlagForceBoardmismatch, flags.force_boardmismatch);
-        self.flashrom
-            .borrow_mut()
-            .flag_set(FlashromFlag::FlashromFlagVerifyAfterWrite, flags.verify_after_write);
-        self.flashrom
-            .borrow_mut()
-            .flag_set(FlashromFlag::FlashromFlagVerifyWholeChip, flags.verify_whole_chip);
-        self.flashrom
-            .borrow_mut()
-            .flag_set(FlashromFlag::FlashromFlagSkipUnreadableRegions, flags.skip_unreadable_regions);
-        self.flashrom
-            .borrow_mut()
-            .flag_set(FlashromFlag::FlashromFlagSkipUnwritableRegions, flags.skip_unwritable_regions);
+        self.flashrom.borrow_mut().flag_set(
+            FlashromFlag::FlashromFlagForceBoardmismatch,
+            flags.force_boardmismatch,
+        );
+        self.flashrom.borrow_mut().flag_set(
+            FlashromFlag::FlashromFlagVerifyAfterWrite,
+            flags.verify_after_write,
+        );
+        self.flashrom.borrow_mut().flag_set(
+            FlashromFlag::FlashromFlagVerifyWholeChip,
+            flags.verify_whole_chip,
+        );
+        self.flashrom.borrow_mut().flag_set(
+            FlashromFlag::FlashromFlagSkipUnreadableRegions,
+            flags.skip_unreadable_regions,
+        );
+        self.flashrom.borrow_mut().flag_set(
+            FlashromFlag::FlashromFlagSkipUnwritableRegions,
+            flags.skip_unwritable_regions,
+        );
     }
 }

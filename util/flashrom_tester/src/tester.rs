@@ -36,8 +36,8 @@
 use super::rand_util;
 use super::types;
 use super::utils::{self, LayoutSizes};
-use flashrom::FlashromError;
-use flashrom::{FlashChip, Flashrom};
+use flashrom_abstraction::FlashromError;
+use flashrom_abstraction::{FlashChip, Flashrom};
 use libflashrom::FlashromFlags;
 use serde_json::json;
 use std::fs::File;
@@ -66,6 +66,8 @@ pub struct TestEnv<'a> {
     random_data: PathBuf,
     /// The path to a file containing layout data.
     pub layout_file: PathBuf,
+    /// The path to a custom FMAP file (optional).
+    pub fmap_file: Option<PathBuf>,
 }
 
 impl<'a> TestEnv<'a> {
@@ -73,6 +75,7 @@ impl<'a> TestEnv<'a> {
         chip_type: FlashChip,
         cmd: &'a dyn Flashrom,
         print_layout: bool,
+        fmap_file: Option<PathBuf>,
     ) -> Result<Self, FlashromError> {
         let rom_sz = cmd.get_size()?;
         let out = TestEnv {
@@ -83,6 +86,7 @@ impl<'a> TestEnv<'a> {
             original_flash_contents: "/tmp/flashrom_tester_golden.bin".into(),
             random_data: "/tmp/random_content.bin".into(),
             layout_file: create_layout_file(rom_sz, Path::new("/tmp/"), print_layout),
+            fmap_file,
         };
         let flags = FlashromFlags::default();
         info!("Set flags: {}", flags);
@@ -117,6 +121,10 @@ impl<'a> TestEnv<'a> {
     /// as the flash chip.
     pub fn random_data_file(&self) -> &Path {
         &self.random_data
+    }
+
+    pub fn golden_image_file(&self) -> &Path {
+        &self.original_flash_contents
     }
 
     pub fn layout(&self) -> &LayoutSizes {
@@ -155,7 +163,7 @@ impl<'a> TestEnv<'a> {
     }
 }
 
-impl<'a> Drop for TestEnv<'a> {
+impl Drop for TestEnv<'_> {
     fn drop(&mut self) {
         info!("Verifying flash remains unmodified");
         if !self.is_golden() {
@@ -180,6 +188,7 @@ struct WriteProtect {
 pub struct WriteProtectState<'a> {
     current: WriteProtect,
     initial: WriteProtect,
+    initial_range: (i64, i64),
     cmd: &'a dyn Flashrom,
     fc: FlashChip,
 }
@@ -188,12 +197,16 @@ impl<'a> WriteProtectState<'a> {
     /// Initialize a state from the current state of the hardware.
     pub fn from_hardware(cmd: &'a dyn Flashrom, fc: FlashChip) -> Result<Self, FlashromError> {
         let hw = Self::get_hw(cmd)?;
-        let sw = Self::get_sw(cmd)?;
-        info!("Initial write protect state: HW={} SW={}", hw, sw);
+        let (sw, initial_range) = cmd.wp_status()?;
+        info!(
+            "Initial write protect state: HW={} SW={} Range={:?}",
+            hw, sw, initial_range
+        );
 
         Ok(WriteProtectState {
             current: WriteProtect { hw, sw },
             initial: WriteProtect { hw, sw },
+            initial_range,
             cmd,
             fc,
         })
@@ -210,7 +223,7 @@ impl<'a> WriteProtectState<'a> {
 
     /// Get the actual software write protect state.
     fn get_sw(cmd: &dyn Flashrom) -> Result<bool, FlashromError> {
-        let b = cmd.wp_status(true)?;
+        let b = cmd.wp_mode(true)?;
         Ok(b)
     }
 
@@ -298,9 +311,9 @@ impl<'a> WriteProtectState<'a> {
     fn drop_internal(&mut self) -> Result<(), String> {
         // Toggle both protects back to their initial states.
         // Software first because we can't change it once hardware is enabled.
-        if self.set_sw(self.initial.sw).is_err() {
+        if self.set_range(self.initial_range, self.initial.sw).is_err() {
             self.set_hw(false)?;
-            self.set_sw(self.initial.sw)?;
+            self.set_range(self.initial_range, self.initial.sw)?;
         }
         self.set_hw(self.initial.hw)?;
 
@@ -308,7 +321,7 @@ impl<'a> WriteProtectState<'a> {
     }
 }
 
-impl<'a> Drop for WriteProtectState<'a> {
+impl Drop for WriteProtectState<'_> {
     fn drop(&mut self) {
         self.drop_internal()
             .expect("Error while dropping WriteProtectState")
@@ -401,13 +414,14 @@ pub fn run_all_tests<T, TS>(
     ts: TS,
     terminate_flag: Option<&AtomicBool>,
     print_layout: bool,
+    fmap_file: Option<PathBuf>,
 ) -> Vec<(String, (TestConclusion, Option<TestError>))>
 where
     T: TestCase + Copy,
     TS: IntoIterator<Item = T>,
 {
-    let mut env =
-        TestEnv::create(chip, cmd, print_layout).expect("Failed to set up test environment");
+    let mut env = TestEnv::create(chip, cmd, print_layout, fmap_file)
+        .expect("Failed to set up test environment");
 
     let mut results = Vec::new();
     for t in ts {
@@ -482,7 +496,7 @@ pub fn collate_all_test_runs(
                     );
                     match error {
                         None => {}
-                        Some(e) => info!(" - {} failure details:\n{}", name, e.to_string()),
+                        Some(e) => info!(" - {} failure details:\n{}", name, e),
                     };
                 } else {
                     println!(

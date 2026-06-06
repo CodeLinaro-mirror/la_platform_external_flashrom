@@ -38,9 +38,10 @@ extern crate log;
 
 mod logger;
 
-use clap::{App, Arg};
-use flashrom::{FlashChip, Flashrom, FlashromCmd, FlashromLib};
+use clap::{Arg, ArgAction, Command};
+use flashrom_abstraction::{FlashChip, Flashrom, FlashromCmd, FlashromLib};
 use flashrom_tester::{tester, tests};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 pub mod built_info {
@@ -48,72 +49,86 @@ pub mod built_info {
 }
 
 fn main() {
-    let matches = App::new("flashrom_tester")
-        .long_version(&*format!(
-            "{}-{}\n\
-             Target: {}\n\
-             Profile: {}\n\
-             Features: {:?}\n\
-             Build time: {}\n\
-             Compiler: {}",
-            built_info::PKG_VERSION,
-            option_env!("VCSID").unwrap_or("<unknown>"),
-            built_info::TARGET,
-            built_info::PROFILE,
-            built_info::FEATURES,
-            built_info::BUILT_TIME_UTC,
-            built_info::RUSTC_VERSION,
-        ))
+    let version = format!(
+        "{}-{}\n\
+         Target: {}\n\
+         Profile: {}\n\
+         Features: {:?}\n\
+         Build time: {}\n\
+         Compiler: {}",
+        built_info::PKG_VERSION,
+        option_env!("VCSID").unwrap_or("<unknown>"),
+        built_info::TARGET,
+        built_info::PROFILE,
+        built_info::FEATURES,
+        built_info::BUILT_TIME_UTC,
+        built_info::RUSTC_VERSION,
+    );
+    let matches = Command::new("flashrom_tester")
+        .long_version(&*Box::leak(version.into_boxed_str()))
         .arg(
-            Arg::with_name("libflashrom")
+            Arg::new("libflashrom")
                 .long("libflashrom")
-                .takes_value(false)
+                .action(ArgAction::SetTrue)
                 .help("Test the flashrom library instead of a binary"),
         )
         .arg(
-            Arg::with_name("flashrom_binary")
+            Arg::new("flashrom_binary")
                 .long("flashrom_binary")
-                .short("b")
-                .takes_value(true)
-                .required_unless("libflashrom")
+                .short('b')
+                .required_unless_present("libflashrom")
                 .conflicts_with("libflashrom")
                 .help("Path to flashrom binary to test"),
         )
         .arg(
-            Arg::with_name("ccd_target_type")
+            Arg::new("ccd_target_type")
                 .required(true)
-                .possible_values(&["internal"]),
+                .value_parser(["internal"]),
         )
         .arg(
-            Arg::with_name("print-layout")
-                .short("l")
+            Arg::new("print-layout")
+                .short('l')
                 .long("print-layout")
+                .action(ArgAction::SetTrue)
                 .help("Print the layout file's contents before running tests"),
         )
         .arg(
-            Arg::with_name("log_debug")
-                .short("d")
+            Arg::new("log_debug")
+                .short('d')
                 .long("debug")
+                .action(ArgAction::SetTrue)
                 .help("Write detailed logs, for debugging"),
         )
         .arg(
-            Arg::with_name("output-format")
-                .short("f")
+            Arg::new("verbose")
+                .short('v')
+                .long("verbose")
+                .action(ArgAction::Count)
+                .help("Set flashrom verbosity level: -v (WARN), -vv (INFO), -vvv (DEBUG). Implies --debug."),
+        )
+        .arg(
+            Arg::new("output-format")
+                .short('f')
                 .long("output-format")
                 .help("Set the test report format")
-                .takes_value(true)
-                .case_insensitive(true)
-                .possible_values(&["pretty", "json"])
+                .ignore_case(true)
+                .value_parser(["pretty", "json"])
                 .default_value("pretty"),
         )
         .arg(
-            Arg::with_name("test_name")
-                .multiple(true)
+            Arg::new("fmap-file")
+                .long("fmap-file")
+                .help("Path to a custom FMAP binary (EMERGENCY USE ONLY)")
+                .hide(true),
+        )
+        .arg(
+            Arg::new("test_name")
+                .num_args(1..)
                 .help("Names of individual tests to run (run all if unspecified)"),
         )
         .get_matches();
 
-    logger::init(matches.is_present("log_debug"));
+    logger::init(matches.get_flag("log_debug") || matches.get_count("verbose") >= 1);
     debug!("Args parsed and logging initialized OK");
 
     debug!("Collecting crossystem info");
@@ -122,37 +137,41 @@ fn main() {
 
     let ccd_type = FlashChip::from(
         matches
-            .value_of("ccd_target_type")
-            .expect("ccd_target_type should be required"),
+            .get_one::<String>("ccd_target_type")
+            .expect("ccd_target_type should be required")
+            .as_str(),
     )
     .expect("ccd_target_type should admit only known types");
 
-    let cmd: Box<dyn Flashrom> = if matches.is_present("libflashrom") {
-        Box::new(FlashromLib::new(
-            ccd_type,
-            if matches.is_present("log_debug") {
-                flashrom::FLASHROM_MSG_DEBUG
-            } else {
-                flashrom::FLASHROM_MSG_WARN
-            },
-        ))
+    let cmd: Box<dyn Flashrom> = if matches.get_flag("libflashrom") {
+        let verbose_count = matches.get_count("verbose");
+        let log_level = resolve_log_level(matches.get_flag("log_debug"), verbose_count);
+        Box::new(FlashromLib::new(ccd_type, log_level))
     } else {
         Box::new(FlashromCmd {
             path: matches
-                .value_of("flashrom_binary")
+                .get_one::<String>("flashrom_binary")
                 .expect("flashrom_binary is required")
                 .to_string(),
             fc: ccd_type,
+            verbose_count: match matches.get_count("verbose") {
+                // If --debug is set, force max verbosity (3)
+                _ if matches.get_flag("log_debug") => 3,
+                n => n as u8,
+            },
         })
     };
 
-    let print_layout = matches.is_present("print-layout");
+    let print_layout = matches.get_flag("print-layout");
     let output_format = matches
-        .value_of("output-format")
+        .get_one::<String>("output-format")
         .expect("output-format should have a default value")
         .parse::<tester::OutputFormat>()
         .expect("output-format is not a parseable OutputFormat");
-    let test_names = matches.values_of("test_name");
+    let test_names = matches
+        .get_many::<String>("test_name")
+        .map(|v| v.map(|s| s.as_str()));
+    let fmap_file = matches.get_one::<String>("fmap-file").map(PathBuf::from);
 
     if let Err(e) = tests::generic(
         cmd.as_ref(),
@@ -162,9 +181,27 @@ fn main() {
         test_names,
         Some(handle_sigint()),
         crossystem,
+        fmap_file,
     ) {
         eprintln!("Failed to run tests: {:?}", e);
         std::process::exit(1);
+    }
+}
+
+fn resolve_log_level(
+    debug_flag: bool,
+    verbose_count: u8,
+) -> Option<flashrom_abstraction::flashrom_log_level> {
+    use flashrom_abstraction::{FLASHROM_MSG_DEBUG, FLASHROM_MSG_INFO, FLASHROM_MSG_WARN};
+
+    if debug_flag || verbose_count >= 3 {
+        Some(FLASHROM_MSG_DEBUG)
+    } else if verbose_count >= 2 {
+        Some(FLASHROM_MSG_INFO)
+    } else if verbose_count >= 1 {
+        Some(FLASHROM_MSG_WARN)
+    } else {
+        None
     }
 }
 
@@ -208,4 +245,26 @@ test, or press ^C again to exit immediately (possibly bricking your machine).
     }
 
     &TERMINATE_FLAG
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::resolve_log_level;
+    use flashrom_abstraction::{FLASHROM_MSG_DEBUG, FLASHROM_MSG_INFO, FLASHROM_MSG_WARN};
+
+    #[test]
+    fn test_resolve_log_level() {
+        // Default
+        assert_eq!(resolve_log_level(false, 0), None);
+
+        // Verbosity levels
+        assert_eq!(resolve_log_level(false, 1), Some(FLASHROM_MSG_WARN));
+        assert_eq!(resolve_log_level(false, 2), Some(FLASHROM_MSG_INFO));
+        assert_eq!(resolve_log_level(false, 3), Some(FLASHROM_MSG_DEBUG));
+        assert_eq!(resolve_log_level(false, 4), Some(FLASHROM_MSG_DEBUG));
+
+        // Debug flag overrides
+        assert_eq!(resolve_log_level(true, 0), Some(FLASHROM_MSG_DEBUG));
+        assert_eq!(resolve_log_level(true, 1), Some(FLASHROM_MSG_DEBUG));
+    }
 }

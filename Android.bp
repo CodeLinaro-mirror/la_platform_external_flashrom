@@ -18,7 +18,7 @@ license {
 
 genrule {
     name: "flashrom_version.h",
-    visibility: ["//visibility:private"],
+    visibility: ["//external/flashrom/bindings/rust/libflashrom"],
     srcs: ["VERSION"],
     cmd: "cat $(in) | xargs printf -- '#define FLASHROM_VERSION \"%s\"\n' > $(out)",
     out: ["flashrom_version.h"],
@@ -95,7 +95,12 @@ cc_library {
     defaults: ["flashrom_defaults"],
     host_supported: true,
     vendor_available: true,
-    visibility: ["//external/vboot_reference"],
+    recovery_available: true,
+    visibility: [
+        "//external/vboot_reference",
+        "//external/flashrom/bindings/rust/libflashrom",
+        "//external/flashrom/bindings/rust/libflashrom-sys",
+    ],
     init_rc: ["flashrom.rc"],
 
     target: {
@@ -189,6 +194,18 @@ cc_library {
                 "known_boards.c",
             ],
         },
+        riscv64: {
+            srcs: [
+                "board_enable.c",
+                "cbtable.c",
+                "chipset_enable.c",
+                "internal.c",
+                "internal_par.c",
+                "processor_enable.c",
+                "pcidev.c",
+                "known_boards.c",
+            ],
+        },
     },
 
     srcs: [
@@ -256,15 +273,16 @@ cc_library {
         "platform/endian_little.c",
         "platform/memaccess.c",
     ],
-
     export_include_dirs: ["include"],
     static_libs: ["libz"],
 
 }
 
-cc_binary {
-    name: "flashrom",
-    visibility: ["//visibility:private"],
+cc_defaults {
+    name: "flashrom_bin_defaults",
+    visibility: [
+        "//vendor:__subpackages__",
+    ],
     defaults: ["flashrom_defaults"],
     vendor: true,
 
@@ -275,4 +293,42 @@ cc_binary {
     ],
 
     shared_libs: ["libflashrom"],
+}
+
+// TODO(b/502154057): Remove after migration to fwtool is complete.
+cc_binary {
+    name: "flashrom-origin",
+    defaults: ["flashrom_bin_defaults"],
+}
+
+// soong_config_module_type is used because per-target "enabled" and "stem" are
+// non-configurable properties that do not yet support the select() statement.
+soong_config_module_type {
+    name: "flashrom_cc_binary",
+    module_type: "cc_binary",
+    config_namespace: "desktop_flashrom_wrapper",
+    bool_variables: ["enabled"],
+    properties: ["enabled"],
+}
+
+flashrom_cc_binary {
+    name: "flashrom",
+    defaults: ["flashrom_bin_defaults"],
+    // This provides the "flashrom" name when the wrapper is DISABLED.
+    soong_config_variables: {
+        enabled: {
+            enabled: false,
+        },
+    },
+}
+
+filegroup {
+    name: "libap_wpsr_srcs",
+    visibility: [":__subpackages__"],
+    srcs: [
+        "flashchips.c",
+        "flashchips_crosbl.c",
+        "writeprotect.c",
+        "writeprotect_ranges.c",
+    ],
 }

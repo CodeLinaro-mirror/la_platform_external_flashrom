@@ -33,14 +33,20 @@
 // Software Foundation.
 //
 
+#[cfg(feature = "chromeos-host")]
 use super::cros_sysinfo;
 use super::tester::{self, OutputFormat, TestCase, TestEnv, TestResult};
-use super::utils::{self, LayoutNames};
-use flashrom::{FlashChip, Flashrom};
-use std::collections::{HashMap, HashSet};
+use super::utils;
+use flashrom_abstraction::{FlashChip, Flashrom};
+#[cfg(feature = "chromeos-host")]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::convert::TryInto;
 use std::fs::{self, File};
+#[cfg(feature = "chromeos-host")]
 use std::io::BufRead;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 const ELOG_FILE: &str = "/tmp/elog.file";
@@ -88,6 +94,7 @@ pub fn generic<'a, TN: Iterator<Item = &'a str>>(
     test_names: Option<TN>,
     terminate_flag: Option<&AtomicBool>,
     crossystem: String,
+    fmap_file: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     utils::ac_power_warning();
 
@@ -97,21 +104,12 @@ pub fn generic<'a, TN: Iterator<Item = &'a str>>(
     let tests: &[&dyn TestCase] = &[
         &("Get_device_name", get_device_name_test),
         &("Coreboot_ELOG_sanity", elog_sanity_test),
+        #[cfg(feature = "chromeos-host")]
         &("Host_is_ChromeOS", host_is_chrome_test),
         &("WP_Region_List", wp_region_list_test),
-        &("Erase_and_Write", erase_write_test),
         &("Fail_to_verify", verify_fail_test),
         &("HWWP_Locks_SWWP", hwwp_locks_swwp_test),
-        &("Lock_top_quad", partial_lock_test(LayoutNames::TopQuad)),
-        &(
-            "Lock_bottom_quad",
-            partial_lock_test(LayoutNames::BottomQuad),
-        ),
-        &(
-            "Lock_bottom_half",
-            partial_lock_test(LayoutNames::BottomHalf),
-        ),
-        &("Lock_top_half", partial_lock_test(LayoutNames::TopHalf)),
+        &("Lock_ro_write_rw", lock_ro_write_rw_test),
     ];
 
     // Limit the tests to only those requested, unless none are requested
@@ -127,18 +125,29 @@ pub fn generic<'a, TN: Iterator<Item = &'a str>>(
 
     // ------------------------.
     // Run all the tests and collate the findings:
-    let results = tester::run_all_tests(fc, cmd, tests, terminate_flag, print_layout);
+    let results = tester::run_all_tests(fc, cmd, tests, terminate_flag, print_layout, fmap_file);
 
     // Any leftover filtered names were specified to be run but don't exist
     for leftover in filter_names.iter().flatten() {
         warn!("No test matches filter name \"{}\"", leftover);
     }
 
-    let os_release = sys_info::os_release().unwrap_or("<Unknown OS>".to_string());
-    let cros_release = cros_sysinfo::release_description()
-        .unwrap_or("<Unknown or not a ChromeOS release>".to_string());
-    let system_info = cros_sysinfo::system_info().unwrap_or("<Unknown System>".to_string());
-    let bios_info = cros_sysinfo::bios_info().unwrap_or("<Unknown BIOS>".to_string());
+    #[cfg(feature = "chromeos-host")]
+    let (os_release, cros_release, system_info, bios_info) = {
+        let os_release = sys_info::os_release().unwrap_or("<Unknown OS>".to_string());
+        let cros_release = cros_sysinfo::release_description()
+            .unwrap_or("<Unknown or not a ChromeOS release>".to_string());
+        let system_info = cros_sysinfo::system_info().unwrap_or("<Unknown System>".to_string());
+        let bios_info = cros_sysinfo::bios_info().unwrap_or("<Unknown BIOS>".to_string());
+        (os_release, cros_release, system_info, bios_info)
+    };
+    #[cfg(not(feature = "chromeos-host"))]
+    let (os_release, cros_release, system_info, bios_info) = (
+        "<Unknown OS>".to_string(),
+        "<Unknown or not a ChromeOS release>".to_string(),
+        "<Unknown System>".to_string(),
+        "<Unknown BIOS>".to_string(),
+    );
 
     let meta_data = tester::ReportMetaData {
         chip_name,
@@ -169,32 +178,7 @@ fn wp_region_list_test(env: &mut TestEnv) -> TestResult {
     Ok(())
 }
 
-/// Verify that enabling hardware and software write protect prevents chip erase.
-fn erase_write_test(env: &mut TestEnv) -> TestResult {
-    if !env.is_golden() {
-        info!("Memory has been modified; reflashing to ensure erasure can be detected");
-        env.ensure_golden()?;
-    }
 
-    // With write protect enabled erase should fail.
-    env.wp.set_sw(true)?.set_hw(true)?;
-    if env.erase().is_ok() {
-        info!("Flashrom returned Ok but this may be incorrect; verifying");
-        if !env.is_golden() {
-            return Err("Hardware write protect asserted however can still erase!".into());
-        }
-        info!("Erase claimed to succeed but verify is Ok; assume erase failed");
-    }
-
-    // With write protect disabled erase should succeed.
-    env.wp.set_hw(false)?.set_sw(false)?;
-    env.erase()?;
-    if env.is_golden() {
-        return Err("Successful erase didn't modify memory".into());
-    }
-
-    Ok(())
-}
 
 /// Verify that enabling hardware write protect prevents disabling software write protect.
 fn hwwp_locks_swwp_test(env: &mut TestEnv) -> TestResult {
@@ -243,10 +227,11 @@ fn elog_sanity_test(env: &mut TestEnv) -> TestResult {
 }
 
 /// Check that we are running ChromiumOS.
+#[cfg(feature = "chromeos-host")]
 fn host_is_chrome_test(_env: &mut TestEnv) -> TestResult {
     let release_info = if let Ok(f) = File::open("/etc/os-release") {
         let buf = std::io::BufReader::new(f);
-        parse_os_release(buf.lines().flatten())
+        parse_os_release(buf.lines().map_while(Result::ok))
     } else {
         info!("Unable to read /etc/os-release to probe system information");
         HashMap::new()
@@ -268,48 +253,7 @@ fn host_is_chrome_test(_env: &mut TestEnv) -> TestResult {
     }
 }
 
-/// Verify that software write protect for a range protects only the requested range.
-fn partial_lock_test(section: LayoutNames) -> impl Fn(&mut TestEnv) -> TestResult {
-    move |env: &mut TestEnv| {
-        // Need a clean image for verification
-        env.ensure_golden()?;
 
-        let (wp_section_name, start, len) = utils::layout_section(env.layout(), section);
-        // Disable hardware WP so we can modify the protected range.
-        env.wp.set_hw(false)?;
-        // Then enable software WP so the range is enforced and enable hardware
-        // WP so that flashrom does not disable software WP during the
-        // operation.
-        env.wp.set_range((start, len), true)?;
-        env.wp.set_hw(true)?;
-
-        // Check that we cannot write to the protected region.
-        if env
-            .cmd
-            .write_from_file_region(env.random_data_file(), wp_section_name, &env.layout_file)
-            .is_ok()
-        {
-            return Err(
-                "Section should be locked, should not have been overwritable with random data"
-                    .into(),
-            );
-        }
-        if !env.is_golden() {
-            return Err("Section didn't lock, has been overwritten with random data!".into());
-        }
-
-        // Check that we can write to the non protected region.
-        let (non_wp_section_name, _, _) =
-            utils::layout_section(env.layout(), section.get_non_overlapping_section());
-        env.cmd.write_from_file_region(
-            env.random_data_file(),
-            non_wp_section_name,
-            &env.layout_file,
-        )?;
-
-        Ok(())
-    }
-}
 
 /// Check that flashrom 'verify' will fail if the provided data does not match the chip data.
 fn verify_fail_test(env: &mut TestEnv) -> TestResult {
@@ -329,8 +273,88 @@ fn verify_fail_test(env: &mut TestEnv) -> TestResult {
     }
 }
 
+/// Identifies `WP_RO` and a writable RW region (e.g. `RW_MISC` or `RW_SECTION_A`) via FMAP,
+/// then verifies protection on `WP_RO` while allowing writes to the RW region.
+/// This acts as a partial lock test that doesn't rely on generic top/bottom boundaries,
+/// avoiding interference with regions like Intel ME.
+fn lock_ro_write_rw_test(env: &mut TestEnv) -> TestResult {
+    env.ensure_golden()?;
+
+    const DUMP_PATH: &str = "/tmp/full_flash_dump.bin";
+    const FMAP_PATH: &str = "/tmp/fmap.bin";
+
+    let fmap_data = if let Some(ref path) = env.fmap_file {
+        warn!(
+            "Loading FMAP from custom file (EMERGENCY USE ONLY): {:?}",
+            path
+        );
+        fs::read(path)?
+    } else {
+        info!("Reading FMAP region from chip.");
+        env.cmd.read_region_into_file(FMAP_PATH.as_ref(), "FMAP")?;
+        fs::read(FMAP_PATH)?
+    };
+
+    // 1. Find WP_RO
+    let (wp_ro_offset, wp_ro_size) = utils::find_fmap_region(&fmap_data, "WP_RO")
+        .map_err(|e| format!("Could not find WP_RO in FMAP: {}", e))?;
+
+    // 2. Find a suitable RW region to test write success on (avoiding ME)
+    let rw_region_candidates = ["RW_MISC", "RW_SECTION_A", "RW_LEGACY"];
+    let (rw_offset, rw_size) = rw_region_candidates
+        .iter()
+        .find_map(|candidate| utils::find_fmap_region(&fmap_data, candidate).ok())
+        .ok_or("Could not find any suitable RW region (like RW_MISC) in FMAP")?;
+
+    // 3. Create a dynamic layout file for this specific test
+    let layout_path = Path::new("/tmp/layout_ro_rw_test.file");
+    let mut layout_file = File::create(layout_path)?;
+    writeln!(
+        layout_file,
+        "{:06x}:{:06x} WP_RO",
+        wp_ro_offset,
+        wp_ro_offset + wp_ro_size - 1
+    )?;
+    writeln!(
+        layout_file,
+        "{:06x}:{:06x} TEST_RW",
+        rw_offset,
+        rw_offset + rw_size - 1
+    )?;
+    layout_file.flush()?;
+
+    // 4. Configure WP
+    env.wp.set_hw(false)?;
+    env.wp.set_range((wp_ro_offset, wp_ro_size), true)?;
+    env.wp.set_hw(true)?;
+
+    // 5. Check that we cannot write to WP_RO
+    if env
+        .cmd
+        .write_from_file_region(env.random_data_file(), "WP_RO", layout_path)
+        .is_ok()
+    {
+        return Err("WP_RO should be locked, but was overwritten with random data".into());
+    }
+
+    // Make sure flash didn't actually change despite flashrom failing
+    env.cmd.read_into_file(DUMP_PATH.as_ref())?;
+    let new_flash_data = fs::read(DUMP_PATH)?;
+    let original_flash_data = fs::read(env.golden_image_file())?;
+    if original_flash_data != new_flash_data {
+        return Err("Flash content changed even though WP_RO write returned an error!".into());
+    }
+
+    // 6. Check that we CAN write to TEST_RW
+    env.cmd
+        .write_from_file_region(env.random_data_file(), "TEST_RW", layout_path)?;
+
+    Ok(())
+}
+
 /// Ad-hoc parsing of os-release(5); mostly according to the spec,
 /// but ignores quotes and escaping.
+#[cfg(feature = "chromeos-host")]
 fn parse_os_release<I: IntoIterator<Item = String>>(lines: I) -> HashMap<String, String> {
     fn parse_line(line: String) -> Option<(String, String)> {
         if line.is_empty() || line.starts_with('#') {
@@ -353,6 +377,7 @@ fn parse_os_release<I: IntoIterator<Item = String>>(lines: I) -> HashMap<String,
     lines.into_iter().filter_map(parse_line).collect()
 }
 
+#[cfg(feature = "chromeos-host")]
 #[test]
 fn test_parse_os_release() {
     let lines = [

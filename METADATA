@@ -7,15 +7,15 @@ description: "flashrom is a utility for detecting, reading, writing, verifying a
 third_party {
   license_type: RESTRICTED
   last_upgrade_date {
-    year: 2025
-    month: 4
-    day: 18
+    year: 2026
+    month: 6
+    day: 3
   }
   homepage: "https://flashrom.org/"
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/third_party/flashrom/"
-    version: "985517d86908aedfb5791d3b084b498e56f491dd"
+    version: "0a5ce6e08ff6146622a73aa76fc69b738871e784"
     primary_source: true
   }
 }
