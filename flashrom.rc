@@ -3,6 +3,10 @@ on post-fs-data
     mkdir /data/vendor/flashrom/tmp
     mount tmpfs tmpfs /data/vendor/flashrom/tmp nosuid nodev noexec rw context=u:object_r:firmware_tool_data_file:s0
     restorecon /data/vendor/flashrom
+    mkdir /mnt/vendor/flashrom
+    mount tmpfs tmpfs /mnt/vendor/flashrom nosuid nodev noexec rw context=u:object_r:firmware_tool_file:s0
+    restorecon /mnt/vendor/flashrom
 
 on shutdown
     umount /data/vendor/flashrom/tmp
+    umount /mnt/vendor/flashrom
