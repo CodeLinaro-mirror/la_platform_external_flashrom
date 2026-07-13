@@ -21,10 +21,6 @@ rust_defaults {
     static_libs: [
         "libpci",
     ],
-    shared_libs: [
-        "libflashrom",
-        "libusb",
-    ],
     rustlibs: [
         "liblibc",
         "liblibflashrom_sys",
@@ -47,6 +43,12 @@ rust_test {
         unit_test: true,
     },
     defaults: ["libflashrom_defaults"],
+    static_libs: [
+        "libflashrom",
+        "libusb",
+        "libz",
+    ],
+    vendor: true,
 }
 
 rust_library {
@@ -57,5 +59,9 @@ rust_library {
     cargo_pkg_version: "0.1.0",
     crate_root: "src/lib.rs",
     defaults: ["libflashrom_defaults"],
+    shared_libs: [
+        "libflashrom",
+        "libusb",
+    ],
     vendor_available: true,
 }
