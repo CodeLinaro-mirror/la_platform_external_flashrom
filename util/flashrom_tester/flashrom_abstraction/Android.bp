@@ -26,6 +26,7 @@ rust_test {
         unit_test: true,
     },
     defaults: ["flashrom_abstraction_defaults"],
+    vendor: true,
 }
 
 rust_library {
