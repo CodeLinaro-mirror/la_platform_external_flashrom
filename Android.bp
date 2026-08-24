@@ -68,6 +68,7 @@ cc_defaults {
         "-DCONFIG_DUMMY=1",
         "-DCONFIG_INTERNAL=1",
         "-DCONFIG_INTERNAL_DMI=1",
+        "-DCONFIG_INTERNAL_DIRECT_HW=0",
         "-DCONFIG_IT8212=1",
         "-DCONFIG_LINUX_MTD=1",
         "-DCONFIG_LINUX_SPI=1",

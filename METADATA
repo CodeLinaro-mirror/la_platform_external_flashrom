@@ -9,13 +9,13 @@ third_party {
   last_upgrade_date {
     year: 2026
     month: 8
-    day: 3
+    day: 21
   }
   homepage: "https://flashrom.org/"
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/third_party/flashrom/"
-    version: "fad3908f0b75ebd541991862d09e6db523436c1a"
+    version: "ca02d8320370820e27796838f5fab24c09b0674e"
     primary_source: true
   }
 }
